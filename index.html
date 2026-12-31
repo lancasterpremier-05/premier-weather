@@ -770,7 +770,7 @@ function render(){
   let cells=[];
   next.forEach((h,k)=>{
     let v;
-    if(S.metric==='cond')v=`${icon(h.code,h.isDay)}<span class="v">${R(h.t)}°</span>`;
+    if(S.metric==='cond')v=`${icon(h.code,h.isDay)}<span class="v">${R(k===0?c.t:h.t)}°</span>`;
     else if(S.metric==='wind')v=`<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 4l6 14h-12z" fill="#fff" transform="rotate(${h.dir+180} 16 16)"/></svg><span class="v">${R(h.wind)}</span><small>gust ${R(h.gust)}</small>`;
     else if(S.metric==='rain')v=`<svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 5c5 7 8 11 8 15a8 8 0 0 1-16 0c0-4 3-8 8-15z" fill="#8fd0ff" opacity="${.3+h.pop/140}"/></svg><span class="v">${R(h.pop)}%</span><small>${h.precip>=.01?h.precip.toFixed(2)+'"':'&nbsp;'}</small>`;
     else v=`${icon(h.code,h.isDay)}<span class="v">${R(m.v(h))}°</span>`;
