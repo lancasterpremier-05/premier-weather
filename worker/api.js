@@ -169,7 +169,8 @@ async function metars() { // AWC: reports land within minutes; hourly near :53 p
   return latest;
 }
 async function iemNow(id) { // Iowa Environmental Mesonet: the same airport sensors, usually within minutes, plus the rain gauge's last hour
-  const j = await getJSON(`https://mesonet.agron.iastate.edu/api/1/currents.json?network=OK_ASOS&station=${id.replace(/^K/, '')}`, { headers: { Accept: 'application/json' } }, 60);
+  const q = `api/1/currents.json?network=OK_ASOS&station=${id.replace(/^K/, '')}`;
+  const j = await getJSON(`https://iem.weather.im/${q}`, {}, 60).catch(() => getJSON(`https://mesonet.agron.iastate.edu/${q}`, {}, 60));
   const r = (j.data || [])[0]; if (!r || r.tmpf == null) return null;
   const clouds = [r.skyc1, r.skyc2, r.skyc3, r.skyc4].filter(Boolean).map(cover => ({ cover }));
   return { icaoId: id, ms: Date.parse(r.utc_valid), temp: (r.tmpf - 32) * 5 / 9, dewp: r.dwpf != null ? (r.dwpf - 32) * 5 / 9 : null, wspd: r.sknt, wgst: r.gust, wdir: r.drct, visib: r.vsby >= 10 ? '10+' : String(r.vsby), wxString: r.wxcodes ? [].concat(r.wxcodes).join(' ') : '', clouds, phour: r.phour, src: 'IEM' };
