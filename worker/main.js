@@ -301,7 +301,7 @@ async function build(key, env = {}) {
   if (gh) reads.push({ id: 'nws-grid', name: 'NWS forecast for this hour', src: 'model', ms: now, t: gh.t, dew: gh.dew, wind: gh.wind, gust: gh.gust, dir: gh.dir, w: W.now.nwsGrid * (freshStation ? 0.2 : 1) });
   const R = k => reads.map(r => ({ v: r[k], w: r.w }));
   // Agreement is judged on what was measured or nowcast; the hour's forecast only joins in when no station is fresh
-  const agreeOf = (rs, m) => { let ms = rs.some(r => r.src !== 'model') ? rs.filter(r => r.id !== 'nws-grid') : rs; const mw = Math.max(0, ...ms.map(r => r.w)); ms = ms.filter(r => r.w >= 0.15 * mw); // only readings that really count const c = ms.map(r => ({ v: r.t, w: r.w })), sp = wspread(c, wmean(c)), n = c.filter(x => x.v != null).length; return { n, conf: confOf(n, sp, TOL.t), spread: sp }; };
+  const agreeOf = (rs, m) => { let ms = rs.some(r => r.src !== 'model') ? rs.filter(r => r.id !== 'nws-grid') : rs; const mw = Math.max(0, ...ms.map(r => r.w)); ms = ms.filter(r => r.w >= 0.15 * mw); /* only readings that really count */ const c = ms.map(r => ({ v: r.t, w: r.w })), sp = wspread(c, wmean(c)), n = c.filter(x => x.v != null).length; return { n, conf: confOf(n, sp, TOL.t), spread: sp }; };
   const ct = blendVar(R('t'), TOL.t), cw = blendVar(R('wind'), TOL.wind), cdew = wmean(R('dew')) ?? gh.dew;
   const cg = Math.max(wmean(R('gust').filter(x => x.v != null)) ?? 0, cw.v ?? 0);
   const best = reads.filter(r => r.src !== 'model' && r.code != null).sort((a, b) => b.w - a.w)[0];
