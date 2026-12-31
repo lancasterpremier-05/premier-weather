@@ -450,6 +450,12 @@ async function metars() { // AWC: reports land within minutes; hourly near :53 p
   for (const m of Array.isArray(j) ? j : Object.values(j).filter(x => x && x.icaoId)) { const t = (m.obsTime || 0) * 1000; if (!latest[m.icaoId] || t > latest[m.icaoId].ms) latest[m.icaoId] = { ...m, ms: t }; }
   return latest;
 }
+async function iemNow(id) { // Iowa Environmental Mesonet: the same airport sensors, usually within minutes, plus the rain gauge's last hour
+  const j = await getJSON(`https://mesonet.agron.iastate.edu/api/1/currents.json?network=OK_ASOS&station=${id.replace(/^K/, '')}`, { headers: { Accept: 'application/json' } }, 60);
+  const r = (j.data || [])[0]; if (!r || r.tmpf == null) return null;
+  const clouds = [r.skyc1, r.skyc2, r.skyc3, r.skyc4].filter(Boolean).map(cover => ({ cover }));
+  return { icaoId: id, ms: Date.parse(r.utc_valid), temp: (r.tmpf - 32) * 5 / 9, dewp: r.dwpf != null ? (r.dwpf - 32) * 5 / 9 : null, wspd: r.sknt, wgst: r.gust, wdir: r.drct, visib: r.vsby >= 10 ? '10+' : String(r.vsby), wxString: r.wxcodes ? [].concat(r.wxcodes).join(' ') : '', clouds, phour: r.phour, src: 'IEM' };
+}
 async function radarHour(l) { // NOAA MRMS radar-estimated rain over the last hour, 1 km, updates about 4 minutes after each hour
   const geo = encodeURIComponent(JSON.stringify({ x: l.lon, y: l.lat, spatialReference: { wkid: 4326 } }));
   const rr = encodeURIComponent(JSON.stringify({ rasterFunction: 'rft_1hr' }));
@@ -473,14 +479,14 @@ async function build(key, env = {}) {
   const P = pt.properties;
   const station = l.station;
   const now = Date.now(), nowS = wall(now), today = nowS.slice(0, 10);
-  const [gridR, latestR, obsListR, alertsR, uv, norm, metR, mrmsR, pwR, mnR] = await Promise.all([
+  const [gridR, latestR, obsListR, alertsR, uv, norm, metR, mrmsR, iemR, pwR, mnR] = await Promise.all([
     safe(getJSON(P.forecastGridData, {}, 900)),
     safe(getJSON(`https://api.weather.gov/stations/${station}/observations/latest`, {}, 120)),
     safe(getJSON(`https://api.weather.gov/stations/${station}/observations?start=${new Date(now - 48 * 36e5).toISOString().slice(0, 19)}Z`, {}, 900)),
     safe(getJSON(`https://api.weather.gov/alerts/active?point=${l.lat},${l.lon}`, {}, 30)),
     uvToday(l.zip),
     normals(today),
-    safe(metars()), safe(radarHour(l)), safe(pirate(l, env.PIRATE_KEY)), safe(metno(l, env.CONTACT)),
+    safe(metars()), safe(radarHour(l)), safe(Promise.all(Object.keys(STATIONS).map(id => iemNow(id).catch(() => null)))), safe(pirate(l, env.PIRATE_KEY)), safe(metno(l, env.CONTACT)),
   ]);
   if (!gridR.ok) throw new Error('NWS forecast ' + gridR.err);
   const grid = gridR.v, latest = latestR.ok ? latestR.v : null, obsList = obsListR.ok ? obsListR.v : null, alertsJ = alertsR.ok ? alertsR.v : { features: [] };
@@ -554,13 +560,15 @@ async function build(key, env = {}) {
   const ageW = ms => Math.exp(-Math.max(0, now - ms) / 36e5 * 1.2); // an hour-old reading counts about a third
   const reads = []; // one entry per station or model, newest copy only
   const o = latest && latest.properties;
-  const met = metR.ok ? metR.v : {};
+  const met = metR.ok ? { ...metR.v } : {};
+  const iem = iemR.ok ? iemR.v.filter(Boolean) : [];
+  for (const m of iem) if (!met[m.icaoId] || m.ms > met[m.icaoId].ms) met[m.icaoId] = m; // keep the newest copy of each station's reading
   for (const [id, st] of Object.entries(STATIONS)) {
     const d = miles(l.lat, l.lon, st.lat, st.lon); if (d > 25) continue;
     const dw = 1 / (1 + (d / 8) ** 2); // the station in town counts most
     const m = met[id];
     let r = null;
-    if (m && m.temp != null && now - m.ms < 2 * 36e5) { const tx = metarText(m); r = { id, name: st.name, src: 'METAR', ms: m.ms, t: cToF(m.temp), dew: cToF(m.dewp), wind: (m.wspd ?? 0) * KT, gust: m.wgst != null ? m.wgst * KT : null, dir: typeof m.wdir === 'number' ? m.wdir : null, vis: m.visib === '10+' ? 10 : parseFloat(m.visib), code: tx.code, text: tx.text, miles: d }; }
+    if (m && m.temp != null && now - m.ms < 2 * 36e5) { const tx = metarText(m); r = { id, name: st.name, src: m.src || 'METAR', ms: m.ms, t: cToF(m.temp), dew: cToF(m.dewp), wind: (m.wspd ?? 0) * KT, gust: m.wgst != null ? m.wgst * KT : null, dir: typeof m.wdir === 'number' ? m.wdir : null, vis: m.visib === '10+' ? 10 : parseFloat(m.visib), code: tx.code, text: tx.text, miles: d }; }
     if (id === station && o && val(o.temperature) != null && now - Date.parse(o.timestamp) < 2 * 36e5 && (!r || Date.parse(o.timestamp) > r.ms + 60e3)) {
       r = { id, name: st.name, src: 'NWS', ms: Date.parse(o.timestamp), t: cToF(val(o.temperature)), dew: cToF(val(o.dewpoint)), wind: kmhToMph(val(o.windSpeed)) ?? 0, gust: kmhToMph(val(o.windGust)), dir: val(o.windDirection), vis: val(o.visibility) != null ? val(o.visibility) / 1609.34 : null, code: textCode(o.textDescription), text: o.textDescription || '', miles: d };
     }
@@ -588,21 +596,23 @@ async function build(key, env = {}) {
   };
   if (td && obsBy[today]) { td.hi = Math.max(td.hi, ...obsBy[today], current.t); td.lo = Math.min(td.lo, ...obsBy[today], current.t); }
   // Rain right now: radar over the last hour, plus Pirate's minute-by-minute nowcast when it is on
-  const radar1h = mrmsR.ok ? mrmsR.v : null;
+  const radar1h = mrmsR.ok ? mrmsR.v : null; // radar estimate, kept for scoring; not shown until checked against the gauge
+  const home = met[station], gauge1h = home && home.phour != null && now - home.ms < 2 * 36e5 ? home.phour : null;
   const mins = pw && pw.minutely;
   const nowcast = mins ? { summary: mins.summary || '', next: (mins.data || []).slice(0, 61).map(m => +(m.precipIntensity || 0).toFixed(3)), probMax: Math.max(0, ...(mins.data || []).map(m => m.precipProbability || 0)) } : null;
   const alerts = (alertsJ.features || []).map(f => ({ event: f.properties.event, headline: f.properties.headline, severity: f.properties.severity, ends: f.properties.ends || f.properties.expires }));
   const sources = [
     { id: 'nws', name: 'National Weather Service forecast', ok: gridR.ok, at: grid.__at, every: '15 min' },
     { id: 'nws-obs', name: 'NWS station reading', ok: latestR.ok, at: latest && latest.__at, every: '2 min' },
-    { id: 'metar', name: 'Airport reports (AWC)', ok: metR.ok, every: '1 min', n: Object.keys(met).length },
+    { id: 'metar', name: 'Airport reports (AWC)', ok: metR.ok, every: '1 min' },
+    { id: 'iem', name: 'Airport sensors (Iowa Mesonet)', ok: iem.length > 0, every: '1 min' },
     { id: 'mrms', name: 'NOAA radar rainfall', ok: mrmsR.ok, every: '5 min' },
     { id: 'alerts', name: 'NWS alerts', ok: alertsR.ok, every: '30 sec' },
     { id: 'pirate', name: 'Pirate Weather (HRRR)', ok: pwR.ok && !!pw, off: !env.PIRATE_KEY, every: '20 min' },
     { id: 'met', name: 'MET Norway (ECMWF)', ok: mnR.ok && !!mn, off: !env.CONTACT, every: '30 min' },
     { id: 'uv', name: 'EPA UV', ok: Object.keys(uv).length > 0, every: '30 min' },
   ];
-  return { live: true, fetched: now, loc: key, office: P.gridId, station, current, hours, days, alerts, radar1h, nowcast, sources, weights: W, normals: norm && norm.byDay, normalsStation: norm && norm.station, uvToday: Object.keys(uv).length > 0, _raw: raw };
+  return { live: true, fetched: now, loc: key, office: P.gridId, station, current, hours, days, alerts, radar1h, gauge1h, nowcast, sources, weights: W, normals: norm && norm.byDay, normalsStation: norm && norm.station, uvToday: Object.keys(uv).length > 0, _raw: raw };
 }
 
 
@@ -785,7 +795,7 @@ function render(){
     <div class="txt">${esc(BF[b][1])}. Top gust ${R(gustMax.gust)} mph at ${hourLabel(gustMax.time)}.</div></section>
   <section class="card tap" data-open="rain"><div class="lbl">${ic('drop')}Precipitation</div>
     <div class="val">${popNow}<span style="font-size:16px">% now</span></div>
-    <div class="sub">${rain24.toFixed(2)}" next 24 hr</div><div class="sub">Highest chance ${R(popMax.pop)}%</div>${D.radar1h!=null?`<div class="sub">Radar, last hour ${D.radar1h.toFixed(2)}"</div>`:''}
+    <div class="sub">${rain24.toFixed(2)}" next 24 hr</div><div class="sub">Highest chance ${R(popMax.pop)}%</div>${D.gauge1h!=null?`<div class="sub">Rain gauge, last hour ${D.gauge1h.toFixed(2)}"</div>`:''}
     <div class="txt">${D.nowcast&&D.nowcast.summary?esc(D.nowcast.summary)+' ':''}${wet?`Rain likely from about ${hourLabel(wet.time)}.`:'Dry next 24 hr.'}</div></section>
   <section class="card wide bfc"><details><summary>Beaufort wind scale · now level ${b}, ${esc(BF[b][1].toLowerCase())}</summary><div class="bf">${BF.map((x,i)=>`<div class="${i===b?'on':''}">${i}</div><div class="${i===b?'on':''}">${i===0?'under 1':BF[i-1][0]+(x[0]<999?'–'+(x[0]-1):'+')} mph</div><div class="${i===b?'on':''}">${x[1]}. ${x[2]}</div>`).join('')}</div></details></section>`;
   $('tiles').innerHTML=`
